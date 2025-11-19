@@ -1,0 +1,7 @@
+data:
+  processed_dir: data/processed
+training:
+  seed: 42
+  batch_size: 512
+evaluation:
+  metrics: ["recall@10", "ndcg@10"]

@@ -1,0 +1,10 @@
+data:
+  raw_dir: data/raw
+  interim_dir: data/interim
+  processed_dir: data/processed
+  session_max_gap_minutes: 30
+  min_session_length: 2
+training:
+  seed: 42
+evaluation:
+  metrics: ["recall@10", "ndcg@10"]

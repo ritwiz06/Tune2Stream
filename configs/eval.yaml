@@ -1,0 +1,5 @@
+data:
+  processed_dir: data/processed
+evaluation:
+  metrics: ["recall@10", "ndcg@10", "recall@20", "ndcg@20"]
+  fairness_metrics: ["exposure_disparity"]

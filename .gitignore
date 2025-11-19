@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.env
+.env.*
+
+# Data artifacts
+data/
+!data/.gitkeep
+
+# Checkpoints and logs
+wandb/
+mlruns/
+outputs/
+logs/
+
+# Notebooks
+*.ipynb_checkpoints/
+
+# OS
+.DS_Store
+Thumbs.db
