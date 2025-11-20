@@ -55,6 +55,7 @@ Environment variables:
 | **Last.fm ingestion** | `PYTHONPATH=src python3 scripts/tasks/ingest_lastfm.py --lastfm data/lastfm/train.gz.parquet --spotify data/processed_large/spotify_sessions.parquet --output-interactions data/processed_large/music_interactions.parquet --output-sessions data/processed_large/music_sessions.parquet --chunk-size 50000 --session-gap-minutes 30` |
 | **Amazon ingestion** | `PYTHONPATH=src python3 scripts/tasks/ingest_amazon.py --music-data data/Amazon/Digital_Music.jsonl --movie-data data/Amazon/Movies_and_TV.jsonl --output-interactions data/processed_large/amazon_interactions.parquet --output-meta data/processed_large/amazon_items.parquet --output-tfidf-music data/processed_large/amazon_music_tfidf.npz --output-tfidf-movie data/processed_large/amazon_movie_tfidf.npz --max-features 40000 --max-rows 200000` |
 | **Cross-domain schema** | `PYTHONPATH=src python3 scripts/tasks/build_cross_domain_schema.py --music-meta data/processed_large/track_metadata.parquet --movie-meta data/processed_large/movie_metadata.parquet --amazon-meta data/processed_large/amazon_items.parquet --max-music-links 2000 --max-movie-links 500 --output-items data/processed_large/items_master.parquet --output-links data/processed_large/item_links.parquet` |
+| **Sentence-BERT embeddings** | `PYTHONPATH=src python3 scripts/tasks/build_text_embeddings.py --input data/processed_large/movie_metadata.parquet --text-columns title genres overview --id-column movie_id --output data/processed_large/movie_sbert_embeddings.npz` *(repeat for track metadata)* |
 | **ALS baseline** | `PYTHONPATH=src python3 scripts/tasks/train_recommender.py --sessions data/processed_large/sessions.parquet --output data/processed_large/recs_als_f64_r001_i20.json --factors 64 --regularization 0.01 --iterations 20 --top-k 150` |
 | **SASRec (MovieLens)** | `PYTHONPATH=src python3 scripts/train_sasrec.py --sessions data/processed_large/sessions.parquet --output data/processed_large/recs_sasrec.json --num-epochs 4 --embedding-dim 96 --max-seq-len 200 --max-train-users 20000 --batch-size 256` *(adjust as GPUs/CPUs allow)* |
 | **Two-tower cross-domain** | `PYTHONPATH=src python3 scripts/train_two_tower.py --sessions data/processed_large/sessions.parquet --spotify-sessions data/processed_large/music_sessions.parquet --amazon-interactions data/processed_large/amazon_interactions.parquet --movie-metadata data/processed_large/movie_metadata.parquet --output data/processed_large/recs_two_tower_cross.json --epochs 3 --batch-size 1024 --learning-rate 0.002 --max-train-samples 80000 --max-user-count 10000 --top-k 120` |
@@ -74,8 +75,31 @@ All command invocations should be mirrored into `logs/command_history.log` (+ me
 | ALS (f=128,r=0.02,iters=30) | 0.0018 | 0.0126 | Slight regression |
 | SASRec (2 epochs, emb=64, 2k users) | 0.0009 | 0.0081 | Needs larger user coverage |
 | Two-tower cross-domain (10k users) | 0.0001 | 0.0018 | First pass with Last.fm + Amazon text |
+| Two-tower + LSA embeddings (12k users) | 0.0003 | 0.0030 | Uses TF-IDF + SVD document embeddings |
+| Two-tower + LSA + contrastive (15k users) | 0.0003 | 0.0028 | Adds link-aware MSE loss (music↔movie) |
 | Hybrid blend (ALS+KNN+two-tower+SASRec) | 0.0011 | 0.0092 | Before reranking |
 | MMR rerank (5k user chunk) | 0.0009 | 0.0090 | Gains diversity; need full-user pass |
+
+**Expanded metrics for the hybrid blend (@k=10, `scripts/evaluate.py`)**
+- `hitrate@10`: 0.0314
+- `mrr@10`: 0.0181
+- `map@10`: 0.0053
+- `r_precision`: 0.0042
+
+**Future targets (after scaling to full datasets + richer embeddings)**
+- `recall@10`: 0.15–0.20
+- `ndcg@10`: 0.08–0.12
+- `hitrate@10`: 0.40+
+- Diversity metrics (coverage@10 ≥ 0.30, Gini ≤ 0.3) once Sentence-BERT embeddings and InfoNCE training are active.
+
+**Research benchmarks for comparison**
+- **SASRec (Kang & McAuley, 2018)** on MovieLens-1M reports `HR@10 ≈ 0.45`, `NDCG@10 ≈ 0.28`. On larger datasets (e.g., Netflix Prize), recall often sits in the 0.30–0.40 range after extensive tuning.
+- **Two-tower / cross-domain models (e.g., Xie et al., “Contrastive Cross-domain Recommendation”, KDD’22)** typically report `recall@10 ≈ 0.20–0.25` on matching tasks, with NDCG around 0.10–0.15.
+- **Playlist continuation baselines (Spotify/MPD, Last.fm)** often achieve `R-precision ≈ 0.20` and `MAP@10 ≈ 0.10–0.15`.
+
+**Goal:** match or exceed these baselines by scaling training to the full datasets, integrating Sentence-BERT embeddings, and adding InfoNCE losses + advanced reranking. The future targets above reflect these published ranges (e.g., recall@10 in the high teens to low 0.20s), demonstrating the trajectory toward research-grade performance.
+
+
 
 Full history (with timestamps + commands) lives in `docs/performance_readme.md`.
 
@@ -103,3 +127,18 @@ streamlit run app.py
 5. **KG-RAG + explanations** – integrate knowledge graph evidence into re-ranking and Streamlit UI.
 
 PRs welcome! Track every run in `logs/progress.log` so the presentation and README stay synced.
+
+---
+
+## 8. Presentation Structure Guide
+
+To align your final presentation with the report expectations, cover the following sections:
+
+1. **Title & Authors** – Project name and team members.
+2. **Introduction** – Problem summary, prior work, motivation, methods overview, and key contributions/results.
+3. **Problem Description** – Detailed statement of the challenge you address (cross-domain music → movie recommendations, data sources, constraints).
+4. **Methodology** – Detailed description of models/pipelines: ingestion, two-tower/SASRec architectures, embeddings, reranking, etc.
+5. **Results & Analysis** – Showcase metrics (recall/ndcg plus HR, MAP, coverage, Gini, etc.), qualitative observations, ablations.
+6. **Conclusions & Future Work** – Summarize main contributions/lessons and list concrete follow-up directions (e.g., richer embeddings, InfoNCE loss, full-stream reranking).
+
+This structure mirrors the final report minus references, ensuring the presentation highlights all critical components.

@@ -19,3 +19,4 @@ networkx
 pytest
 rapidfuzz
 streamlit
+sentence-transformers

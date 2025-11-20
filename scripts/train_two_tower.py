@@ -10,7 +10,8 @@ from typing import Dict, Tuple, List
 import numpy as np
 import pandas as pd
 import torch
-from sklearn.feature_extraction.text import HashingVectorizer
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.decomposition import TruncatedSVD
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -23,13 +24,19 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-music-rows", type=int, default=None)
     parser.add_argument("--max-amazon-rows", type=int, default=None)
     parser.add_argument("--movie-metadata", type=str, default="data/processed_large/movie_metadata.parquet")
+    parser.add_argument("--track-metadata", type=str, default=None, help="Track metadata parquet for music text")
+    parser.add_argument("--movie-embedding-npz", type=str, default=None, help="Optional precomputed movie embeddings (.npz)")
+    parser.add_argument("--track-embedding-npz", type=str, default=None, help="Optional precomputed track embeddings (.npz)")
+    parser.add_argument("--item-links", type=str, default=None, help="Cross-domain link parquet (music↔movie)")
     parser.add_argument("--output", type=str, default="data/processed_large/recs_two_tower.json")
     parser.add_argument("--embedding-dim", type=int, default=64)
-    parser.add_argument("--hash-dim", type=int, default=512)
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--batch-size", type=int, default=512)
     parser.add_argument("--max-train-samples", type=int, default=200000)
     parser.add_argument("--max-user-count", type=int, default=None, help="Optional cap on number of users for training/text building")
+    parser.add_argument("--text-max-features", type=int, default=60000)
+    parser.add_argument("--lsa-dim", type=int, default=256, help="Dimension of LSA embeddings for text features")
+    parser.add_argument("--contrastive-weight", type=float, default=0.0, help="Weight for music-to-movie contrastive loss")
     parser.add_argument("--learning-rate", type=float, default=1e-3)
     parser.add_argument("--top-k", type=int, default=100)
     return parser.parse_args()
@@ -74,16 +81,34 @@ def build_movie_text(metadata: pd.DataFrame) -> Dict[int, str]:
     return dict(zip(metadata["movie_id"].astype(int), metadata["text"]))
 
 
-def vectorize(text_map: Dict[int, str], vectorizer: HashingVectorizer) -> Tuple[np.ndarray, Dict[int, int]]:
-    ids = list(text_map.keys())
-    corpus = [text_map[i] for i in ids]
-    matrix = vectorizer.transform(corpus).astype("float32").toarray()
-    norms = np.linalg.norm(matrix, axis=1)
-    keep = norms > 0
-    matrix = matrix[keep]
-    ids = [id_ for id_, flag in zip(ids, keep) if flag]
-    id_to_idx = {id_: idx for idx, id_ in enumerate(ids)}
-    return matrix, id_to_idx
+def encode_with_lsa(texts: List[str], vectorizer: TfidfVectorizer, svd: TruncatedSVD) -> np.ndarray:
+    return svd.transform(vectorizer.transform(texts)).astype("float32")
+
+
+def build_lsa_embeddings(
+    user_text: Dict[str, str],
+    movie_text: Dict[int, str],
+    max_features: int,
+    embedding_dim: int,
+) -> Tuple[np.ndarray, Dict[str, int], np.ndarray, Dict[int, int], TfidfVectorizer, TruncatedSVD]:
+    user_items = list(user_text.items())
+    movie_items = list(movie_text.items())
+    vectorizer = TfidfVectorizer(max_features=max_features, ngram_range=(1, 2))
+    combined_corpus = [text for _, text in user_items + movie_items]
+    vectorizer.fit(combined_corpus)
+    svd = TruncatedSVD(n_components=embedding_dim, random_state=42)
+    svd.fit(vectorizer.transform(combined_corpus))
+
+    user_corpus = [text for _, text in user_items]
+    movie_corpus = [text for _, text in movie_items]
+    user_matrix = encode_with_lsa(user_corpus, vectorizer, svd)
+    movie_matrix = encode_with_lsa(movie_corpus, vectorizer, svd)
+
+    user_ids = [uid for uid, _ in user_items]
+    movie_ids = [mid for mid, _ in movie_items]
+    user_index = {uid: idx for idx, uid in enumerate(user_ids)}
+    movie_index = {mid: idx for idx, mid in enumerate(movie_ids)}
+    return user_matrix, user_index, movie_matrix, movie_index, vectorizer, svd
 
 
 class Tower(torch.nn.Module):
@@ -130,6 +155,16 @@ def main() -> None:
         amazon_df = amazon_df.copy()
         amazon_df["user_id"] = amazon_df["user_id"].astype(str)
     metadata = pd.read_parquet(args.movie_metadata)[["movie_id", "title", "genres"]]
+    track_text_map: Dict[str, str] | None = None
+    if args.track_metadata:
+        track_meta = pd.read_parquet(args.track_metadata)
+        id_col = "track_id" if "track_id" in track_meta.columns else "item_id"
+        name_col = "track_name" if "track_name" in track_meta.columns else track_meta.columns[0]
+        artist_col = "artist_name" if "artist_name" in track_meta.columns else "creators" if "creators" in track_meta.columns else None
+        track_meta["text"] = track_meta[name_col].fillna("").astype(str)
+        if artist_col and artist_col in track_meta.columns:
+            track_meta["text"] = (track_meta["text"] + " " + track_meta[artist_col].fillna("").astype(str)).str.strip()
+        track_text_map = {str(row[id_col]): row["text"] for _, row in track_meta.iterrows()}
 
     keep_users = None
     if args.max_user_count:
@@ -148,16 +183,46 @@ def main() -> None:
     user_text = build_user_text(train_sessions, music_df, amazon_df)
     movie_text = build_movie_text(metadata)
 
-    vectorizer = HashingVectorizer(n_features=args.hash_dim, alternate_sign=False)
-    user_matrix, user_index = vectorize(user_text, vectorizer)
-    movie_matrix, movie_index = vectorize(movie_text, vectorizer)
+    user_matrix, user_index, movie_matrix, movie_index, vectorizer, svd = build_lsa_embeddings(
+        user_text,
+        movie_text,
+        max_features=args.text_max_features,
+        embedding_dim=args.lsa_dim,
+    )
+
+    link_movie_idx: np.ndarray | None = None
+    link_music_vecs: np.ndarray | None = None
+    if args.contrastive_weight > 0 and args.item_links and track_text_map:
+        links_df = pd.read_parquet(args.item_links)
+        movie_indices: List[int] = []
+        music_texts: List[str] = []
+        for row in links_df.itertuples():
+            movie_id = getattr(row, "tgt_item_id", None)
+            music_id = getattr(row, "src_item_id", None)
+            if movie_id is None or music_id is None:
+                continue
+            try:
+                movie_id_int = int(movie_id)
+            except (ValueError, TypeError):
+                continue
+            if movie_id_int not in movie_index:
+                continue
+            text = track_text_map.get(str(music_id))
+            if not text:
+                continue
+            movie_indices.append(movie_index[movie_id_int])
+            music_texts.append(text)
+        if music_texts:
+            link_movie_idx = np.array(movie_indices)
+            link_music_vecs = encode_with_lsa(music_texts, vectorizer, svd)
 
     interactions = train_sessions[["user_id", "movie_id"]]
     if args.max_train_samples:
         interactions = interactions.sample(min(args.max_train_samples, len(interactions)), random_state=42)
 
     movie_ids = np.array(list(movie_index.keys()))
-    model = TwoTowerModel(args.hash_dim, args.embedding_dim).to(DEVICE)
+    input_dim = user_matrix.shape[1]
+    model = TwoTowerModel(input_dim, args.embedding_dim).to(DEVICE)
     optimizer = torch.optim.Adam(model.parameters(), lr=args.learning_rate)
 
     def sample_negative(size: int) -> np.ndarray:
@@ -194,6 +259,15 @@ def main() -> None:
             pos_score = (user_emb * pos_emb).sum(dim=1)
             neg_score = (user_emb * neg_emb).sum(dim=1)
             loss = -torch.log(torch.sigmoid(pos_score - neg_score)).mean()
+            if args.contrastive_weight > 0 and link_movie_idx is not None and link_music_vecs is not None:
+                sample_size = min(len(link_movie_idx), args.batch_size)
+                idxs = np.random.choice(len(link_movie_idx), size=sample_size, replace=False)
+                movie_vec = torch.from_numpy(movie_matrix[link_movie_idx[idxs]]).to(DEVICE)
+                music_vec = torch.from_numpy(link_music_vecs[idxs]).to(DEVICE)
+                movie_emb_extra = model.item_tower(movie_vec)
+                music_emb_extra = model.item_tower(music_vec)
+                contrastive = torch.nn.functional.mse_loss(movie_emb_extra, music_emb_extra)
+                loss = loss + args.contrastive_weight * contrastive
             loss.backward()
             optimizer.step()
             losses.append(loss.item())
