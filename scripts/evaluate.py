@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 import pandas as pd
+import numpy as np
 
 from tune2stream.config import load_config
 from tune2stream.evaluation import compute_ranking_metrics, exposure_disparity

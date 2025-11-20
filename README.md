@@ -62,6 +62,9 @@ Environment variables:
 | **Hybrid blending** | `PYTHONPATH=src python3 scripts/tasks/blend_recs.py --als data/processed_large/recs_als_f64_r001_i20.json --knn data/processed_large/recs_knn.json --two-tower data/processed_large/recs_two_tower_cross.json --sasrec data/processed_large/recs_sasrec.json --weight-als 0.3 --weight-two-tower 0.4 --weight-sasrec 0.2 --top-k 150 --output data/processed_large/recs_hybrid_all.json` |
 | **MMR + tail rerank** | `PYTHONPATH=src python3 scripts/tasks/rerank_mmr.py --input data/processed_large/recs_hybrid_all.json --movie-metadata data/processed_large/movie_metadata.parquet --popularity data/processed_large/movie_popularity.json --alpha 0.75 --tail-boost 0.1 --candidate-top-k 80 --top-k 80 --output data/processed_large/recs_hybrid_mmr.json` *(supports `--max-users` for chunked execution)* |
 | **Evaluation** | `PYTHONPATH=src python3 scripts/evaluate.py --config configs/eval.yaml --recommendations <recs.json> --ground-truth data/processed_large/ground_truth.json` |
+| **Metrics summary (MovieLens/Amazon)** | `PYTHONPATH=src python3 scripts/tasks/metrics_summary.py --run "Hybrid MovieLens data/logs/metrics_run1.json" ...` |
+| **Literature comparison** | `PYTHONPATH=src python3 scripts/tasks/literature_compare.py --metrics logs/metrics_run1.json --model-name "Hybrid" --dataset MovieLens20M` |
+| **Playlist metrics (MPD/LastFM)** | `PYTHONPATH=src python3 scripts/tasks/eval_playlist.py --recommendations data/processed_large/mpd_recs.json --ground-truth data/processed_large/mpd_gt.json --k 500` |
 
 All command invocations should be mirrored into `logs/command_history.log` (+ metrics into `logs/progress.log`).
 
@@ -142,3 +145,16 @@ To align your final presentation with the report expectations, cover the followi
 6. **Conclusions & Future Work** – Summarize main contributions/lessons and list concrete follow-up directions (e.g., richer embeddings, InfoNCE loss, full-stream reranking).
 
 This structure mirrors the final report minus references, ensuring the presentation highlights all critical components.
+
+---
+
+## 9. Presentation Content (Ready-to-use Summary)
+
+| Section | Details |
+| --- | --- |
+| **Title & Authors** | *Tune2Stream* — Ritik Agarwal |
+| **Introduction** | Cross-domain recommendation system that unifies Spotify MPD + LastFM (music) with MovieLens20M + Amazon reviews (movies/products). Combines collaborative filtering, sequential models, and contrastive two-tower retrieval to address motivation: leveraging music taste to improve movie/product recs, increase explainability, and reduce popularity bias. |
+| **Problem Description** | Real-world recommenders operate in siloed domains (Spotify vs Netflix vs Amazon), leading to poor cross-domain intelligence, cold-start issues, and opacity. Goal: learn shared representations so music listening history can drive movie/product recs (and vice versa) with transparent, fair suggestions. |
+| **Methodology** | Data ingestion/unified schema; ALS & ItemKNN baselines; SASRec for sequences; two-tower model with TF-IDF/LSA embeddings, cross-domain contrastive loss, and LastFM/Amazon augmentation; content encoders (TF-IDF, optional Sentence-BERT); hybrid blending plus MMR + long-tail reranking; Streamlit demo with KG/link explanations. |
+| **Results & Observations** | Current best hybrid (ALS+KNN+two-tower+SASRec) on MovieLens20M: recall@10=0.0011, ndcg@10=0.0092, hitrate@10=0.0314, mrr@10=0.0181, map@10=0.0053, r-precision=0.0042. Roadmap aims for recall@10≈0.15–0.20 and ndcg@10≈0.08–0.12 by scaling data, adding Sentence-BERT embeddings, and InfoNCE losses to match SASRec/NGCF literature. Fairness metrics (coverage, Gini) and diversity (intra-list) are now available via the expanded evaluation. |
+| **Conclusions & Future Work** | Built end-to-end cross-domain pipeline with ingestion, modeling, reranking, and interactive demo. Lessons: multi-domain integration requires strong text/semantic embeddings and large-scale training to rival academic baselines. Future work: pretrained text/audio towers, InfoNCE contrastive loss, larger SASRec coverage, KG-RAG explanations, RL-based bandits, and additional Amazon domains (e.g., Books) to push toward literature-level metrics. |
